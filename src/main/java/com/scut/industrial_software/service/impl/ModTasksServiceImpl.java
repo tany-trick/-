@@ -49,6 +49,7 @@ import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
@@ -87,6 +88,15 @@ public class ModTasksServiceImpl extends ServiceImpl<ModTasksMapper, ModTasks> i
     @Value("${solver.inte.exe-path}")
     private String inteSolverExePath;
 
+    @Value("${solver.maixi.work-dir:}")
+    private String maixiWorkDir;
+
+    @Value("${solver.maixi.bat-name:MxSim.Dyna.bat}")
+    private String maixiBatName;
+
+    @Value("${solver.maixi.omp:8}")
+    private Integer maixiDefaultOmpThreads;
+
     private static final List<String> STAGE_TYPES = Arrays.asList("前处理", "后处理", "求解器");
     private static final List<String> PREPROCESSING_TYPES = Arrays.asList("多体", "结构", "冲击");
     private static final List<String> POSTPROCESSING_TYPES = List.of("通用后处理", "多体");
@@ -95,6 +105,8 @@ public class ModTasksServiceImpl extends ServiceImpl<ModTasksMapper, ModTasks> i
     private static final int DEFAULT_PRIORITY = 2;
     private static final int DEFAULT_CPU_CORE_NEED = 1;
     private static final int DEFAULT_MEMORY_NEED = 4;
+    private static final String SOLVER_TYPE_INTE = "inte";
+    private static final String SOLVER_TYPE_MAIXI = "maixi";
 
     @Override
     public ApiResult<?> getSharedTasksPage(Integer projectId, PageRequestDTO requestDTO) {
@@ -312,6 +324,11 @@ public class ModTasksServiceImpl extends ServiceImpl<ModTasksMapper, ModTasks> i
             throw new ApiException(ApiErrorCode.RESOURCE_NOT_FOUND);
         }
 
+        ApiResult<?> prepareResult = prepareRemoteTaskRunBat(task, startDTO);
+        if (prepareResult != null) {
+            return prepareResult;
+        }
+
         int updated = baseMapper.markTaskRemotePending(taskIdInt, localServerId, localServerName, startDTO.getPriority());
         if (updated <= 0) {
             return ApiResult.failed("仅 pending 且未进入远程调度的任务允许远程启动");
@@ -498,6 +515,67 @@ public class ModTasksServiceImpl extends ServiceImpl<ModTasksMapper, ModTasks> i
         } catch (IOException ex) {
             return ResponseEntity.internalServerError().build();
         }
+    }
+
+    private ApiResult<?> prepareRemoteTaskRunBat(ModTasks task, RemoteTaskStartDTO startDTO) {
+        String solverType = resolveSolverType(startDTO == null ? null : startDTO.getSolverType());
+        if (solverType == null) {
+            return ApiResult.failed("solverType only supports inte or maixi");
+        }
+
+        try {
+            if (SOLVER_TYPE_MAIXI.equals(solverType)) {
+                return prepareMaixiRunBat(task, startDTO);
+            }
+
+            taskDirectoryManager.generateRunBat(task.getCreatorId(), task.getTaskId(), inteSolverExePath);
+            return null;
+        } catch (IllegalArgumentException ex) {
+            return ApiResult.failed(ex.getMessage());
+        } catch (IOException ex) {
+            throw new ApiException("Failed to generate solver run script");
+        }
+    }
+
+    private ApiResult<?> prepareMaixiRunBat(ModTasks task, RemoteTaskStartDTO startDTO) throws IOException {
+        Integer ompThreads = resolveMaixiOmpThreads(startDTO == null ? null : startDTO.getOmpThreads());
+        if (ompThreads == null || ompThreads <= 0) {
+            return ApiResult.failed("ompThreads must be greater than 0");
+        }
+
+        Path inputDir = taskDirectoryManager.getInputDir(task.getCreatorId(), task.getTaskId());
+        if (!Files.isRegularFile(inputDir.resolve("main.mx"))
+                && !Files.isRegularFile(inputDir.resolve("main.k"))) {
+            return ApiResult.failed("Maixi input file not found. Upload a .mx or .k file first.");
+        }
+
+        taskDirectoryManager.generateMaixiRunBat(
+                task.getCreatorId(),
+                task.getTaskId(),
+                maixiWorkDir,
+                maixiBatName,
+                ompThreads
+        );
+        return null;
+    }
+
+    private String resolveSolverType(String solverType) {
+        if (!StringUtils.hasText(solverType)) {
+            return SOLVER_TYPE_INTE;
+        }
+
+        String normalized = solverType.trim().toLowerCase(Locale.ROOT)
+                .replace('_', '-')
+                .replace('.', '-');
+        return switch (normalized) {
+            case "inte", "inter" -> SOLVER_TYPE_INTE;
+            case "maixi", "mxsim", "dyna", "mxsim-dyna" -> SOLVER_TYPE_MAIXI;
+            default -> null;
+        };
+    }
+
+    private Integer resolveMaixiOmpThreads(Integer requestedThreads) {
+        return requestedThreads == null ? maixiDefaultOmpThreads : requestedThreads;
     }
 
     private ModTasks getTaskOrThrow(String taskId) {

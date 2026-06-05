@@ -115,6 +115,54 @@ public class TaskDirectoryManager {
         return batFile;
     }
 
+    public Path generateMaixiRunBat(Integer userId, Integer taskId, String maixiWorkDir,
+                                    String maixiBatName, Integer ompThreads) throws IOException {
+        if (userId == null || taskId == null) {
+            throw new IllegalArgumentException("userId and taskId are required");
+        }
+        if (!StringUtils.hasText(maixiWorkDir)) {
+            throw new IllegalArgumentException("maixiWorkDir is required");
+        }
+        if (!StringUtils.hasText(maixiBatName)) {
+            throw new IllegalArgumentException("maixiBatName is required");
+        }
+        int threads = ompThreads == null ? 8 : ompThreads;
+        if (threads <= 0) {
+            throw new IllegalArgumentException("ompThreads must be greater than 0");
+        }
+
+        String workDir = normalizeBatchValue(maixiWorkDir, "maixiWorkDir").replace('/', '\\');
+        String batName = normalizeBatchValue(maixiBatName, "maixiBatName");
+        if (batName.contains("/") || batName.contains("\\")) {
+            throw new IllegalArgumentException("maixiBatName must be a file name");
+        }
+
+        Path inputDir = getInputDir(userId, taskId);
+        Path batFile = inputDir.resolve("run.bat");
+        String content = "@echo off\r\n"
+                + "chcp 65001 >nul\r\n"
+                + "setlocal\r\n"
+                + "set \"MAIXI_WORK_DIR=" + workDir + "\"\r\n"
+                + "set \"MAIXI_BAT=" + batName + "\"\r\n"
+                + "set \"INPUT_FILE=%~dp0main.mx\"\r\n"
+                + "if not exist \"%INPUT_FILE%\" set \"INPUT_FILE=%~dp0main.k\"\r\n"
+                + "if not exist \"%INPUT_FILE%\" (\r\n"
+                + "  echo Maixi input file not found: main.mx or main.k\r\n"
+                + "  exit /b 2\r\n"
+                + ")\r\n"
+                + "if not exist \"%MAIXI_WORK_DIR%\\%MAIXI_BAT%\" (\r\n"
+                + "  echo Maixi solver not found: %MAIXI_WORK_DIR%\\%MAIXI_BAT%\r\n"
+                + "  exit /b 3\r\n"
+                + ")\r\n"
+                + "pushd \"%MAIXI_WORK_DIR%\"\r\n"
+                + "call \"%MAIXI_BAT%\" -f \"%INPUT_FILE%\" -omp " + threads + "\r\n"
+                + "set \"EXIT_CODE=%ERRORLEVEL%\"\r\n"
+                + "popd\r\n"
+                + "exit /b %EXIT_CODE%\r\n";
+        Files.writeString(batFile, content, StandardCharsets.UTF_8);
+        return batFile;
+    }
+
     public String formatFileSize(long fileSize) {
         if (fileSize < 1024) {
             return fileSize + " B";
@@ -128,6 +176,15 @@ public class TaskDirectoryManager {
             return String.format("%.1f MB", mb);
         }
         return String.format("%.1f GB", mb / 1024.0);
+    }
+
+    private String normalizeBatchValue(String value, String fieldName) {
+        String trimmed = value == null ? "" : value.trim();
+        if (!StringUtils.hasText(trimmed) || trimmed.contains("\"")
+                || trimmed.contains("\r") || trimmed.contains("\n")) {
+            throw new IllegalArgumentException(fieldName + " is invalid");
+        }
+        return trimmed;
     }
 
     private TaskFileInfoVO toTaskFileInfoVO(Path path) {

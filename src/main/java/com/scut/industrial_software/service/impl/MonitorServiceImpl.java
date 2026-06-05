@@ -31,6 +31,7 @@ import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -205,9 +206,11 @@ public class MonitorServiceImpl extends ServiceImpl<ModTasksMapper, ModTasks> im
                     launchPath = programPath;
                 }
 
-                ProcessBuilder pb = new ProcessBuilder(launchPath);
+                ProcessBuilder pb = buildProcessBuilder(launchPath);
                 if (inputDir != null) {
                     pb.directory(inputDir.toFile());
+                    pb.redirectErrorStream(true);
+                    pb.redirectOutput(ProcessBuilder.Redirect.appendTo(inputDir.resolve("solver-console.log").toFile()));
                 }
                 process = pb.start();
                 long pid = process.pid();
@@ -273,6 +276,14 @@ public class MonitorServiceImpl extends ServiceImpl<ModTasksMapper, ModTasks> im
             info.setEndTime(LocalDateTime.now());
         }
         logger.warn("任务失败 taskId={}, error={}", taskId, errorMsg);
+    }
+
+    private ProcessBuilder buildProcessBuilder(String launchPath) {
+        String normalizedPath = launchPath == null ? "" : launchPath.toLowerCase(Locale.ROOT);
+        if (normalizedPath.endsWith(".bat") || normalizedPath.endsWith(".cmd")) {
+            return new ProcessBuilder("cmd.exe", "/c", launchPath);
+        }
+        return new ProcessBuilder(launchPath);
     }
 
     /**
