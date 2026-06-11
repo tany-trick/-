@@ -26,6 +26,8 @@ import org.springframework.util.StringUtils;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
@@ -37,6 +39,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 
 @Service
 public class MonitorServiceImpl extends ServiceImpl<ModTasksMapper, ModTasks> implements IMonitorService {
@@ -54,6 +57,9 @@ public class MonitorServiceImpl extends ServiceImpl<ModTasksMapper, ModTasks> im
 
     @Value("${monitor.local-server.name:local-server}")
     private String localServerName;
+
+    @Value("${solver.sanyi.exe-path:}")
+    private String sanyiSolverExePath;
 
     private final Executor taskExecutor;
 
@@ -184,11 +190,13 @@ public class MonitorServiceImpl extends ServiceImpl<ModTasksMapper, ModTasks> im
             try {
                 String launchPath;
                 Path inputDir = null;
+                boolean sanyiTask = false;
                 if (userId != null) {
                     inputDir = taskDirectoryManager.getInputDir(userId, taskIdInt);
                     Path runBat = inputDir.resolve("run.bat");
                     if (Files.isRegularFile(runBat)) {
                         launchPath = runBat.toString();
+                        sanyiTask = isSanyiRunBat(runBat);
                     } else {
                         File file = new File(programPath);
                         if (!file.exists()) {
@@ -207,10 +215,20 @@ public class MonitorServiceImpl extends ServiceImpl<ModTasksMapper, ModTasks> im
                 }
 
                 ProcessBuilder pb = buildProcessBuilder(launchPath);
+                if (sanyiTask) {
+                    if (!StringUtils.hasText(sanyiSolverExePath)) {
+                        markFailedAfterRunning(taskIdInt, taskId, "solver.sanyi.exe-path is required");
+                        return;
+                    }
+                    pb.environment().put("SANYI_SOLVER_EXE", sanyiSolverExePath);
+                }
                 if (inputDir != null) {
                     pb.directory(inputDir.toFile());
                     pb.redirectErrorStream(true);
-                    pb.redirectOutput(ProcessBuilder.Redirect.appendTo(inputDir.resolve("solver-console.log").toFile()));
+                    Path logFile = sanyiTask ? inputDir.resolve("solver.log") : inputDir.resolve("solver-console.log");
+                    pb.redirectOutput(sanyiTask
+                            ? ProcessBuilder.Redirect.to(logFile.toFile())
+                            : ProcessBuilder.Redirect.appendTo(logFile.toFile()));
                 }
                 process = pb.start();
                 long pid = process.pid();
@@ -238,15 +256,15 @@ public class MonitorServiceImpl extends ServiceImpl<ModTasksMapper, ModTasks> im
                 latestInfo.setExitCode(exitCode);
                 latestInfo.setEndTime(LocalDateTime.now());
                 if (TaskStatusConstants.RUNNING.equals(latestInfo.getStatus())) {
-                    if (exitCode == 0) {
+                    String failureMsg = resolveCompletionFailure(exitCode, sanyiTask, inputDir);
+                    if (failureMsg == null) {
                         latestInfo.setStatus(TaskStatusConstants.COMPLETED);
                         latestInfo.setProgress(100);
                         baseMapper.markTaskCompleted(taskIdInt, exitCode);
                     } else {
-                        String errorMsg = "程序退出码=" + exitCode;
                         latestInfo.setStatus(TaskStatusConstants.FAILED);
-                        latestInfo.setErrorMsg(errorMsg);
-                        baseMapper.markTaskFailed(taskIdInt, exitCode, errorMsg);
+                        latestInfo.setErrorMsg(failureMsg);
+                        baseMapper.markTaskFailed(taskIdInt, exitCode, failureMsg);
                     }
                 }
             } catch (InterruptedException e) {
@@ -276,6 +294,113 @@ public class MonitorServiceImpl extends ServiceImpl<ModTasksMapper, ModTasks> im
             info.setEndTime(LocalDateTime.now());
         }
         logger.warn("任务失败 taskId={}, error={}", taskId, errorMsg);
+    }
+
+    private String resolveCompletionFailure(int exitCode, boolean sanyiTask, Path inputDir) throws IOException {
+        if (exitCode != 0) {
+            return "Program exit code=" + exitCode;
+        }
+        if (!sanyiTask) {
+            return null;
+        }
+
+        String failFileError = findSanyiFailFileError(inputDir);
+        if (StringUtils.hasText(failFileError)) {
+            return failFileError;
+        }
+
+        String logError = findSanyiLogError(inputDir == null ? null : inputDir.resolve("solver.log"));
+        if (StringUtils.hasText(logError)) {
+            return logError;
+        }
+        if (!hasSanyiResultFile(inputDir)) {
+            return "Sanyi result file not found: .DSY or .THP";
+        }
+        return null;
+    }
+
+    private boolean isSanyiRunBat(Path runBat) {
+        try {
+            return Files.isRegularFile(runBat)
+                    && Files.readString(runBat, StandardCharsets.UTF_8).contains("SANYI_SOLVER_EXE");
+        } catch (IOException ex) {
+            return false;
+        }
+    }
+
+    private boolean hasSanyiResultFile(Path inputDir) throws IOException {
+        if (inputDir == null || !Files.isDirectory(inputDir)) {
+            return false;
+        }
+
+        try (Stream<Path> stream = Files.list(inputDir)) {
+            return stream
+                    .filter(Files::isRegularFile)
+                    .map(path -> path.getFileName().toString().toLowerCase(Locale.ROOT))
+                    .anyMatch(fileName -> fileName.endsWith(".dsy") || fileName.endsWith(".thp"));
+        }
+    }
+
+    private String findSanyiFailFileError(Path inputDir) throws IOException {
+        if (inputDir == null || !Files.isDirectory(inputDir)) {
+            return null;
+        }
+
+        Path failFile;
+        try (Stream<Path> stream = Files.list(inputDir)) {
+            failFile = stream
+                    .filter(Files::isRegularFile)
+                    .filter(path -> path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".fail"))
+                    .findFirst()
+                    .orElse(null);
+        }
+        if (failFile == null) {
+            return null;
+        }
+
+        String detail = readShortText(failFile, 300);
+        return "Sanyi solver generated fail file: " + failFile.getFileName()
+                + (StringUtils.hasText(detail) ? ", " + detail : "");
+    }
+
+    private String findSanyiLogError(Path logFile) throws IOException {
+        if (logFile == null || !Files.isRegularFile(logFile)) {
+            return null;
+        }
+
+        String logText = readTextWithFallback(logFile);
+        if (containsSanyiErrorKeyword(logText)) {
+            return "Sanyi solver log contains error keyword";
+        }
+        return null;
+    }
+
+    private boolean containsSanyiErrorKeyword(String logText) {
+        if (!StringUtils.hasText(logText)) {
+            return false;
+        }
+
+        String normalized = logText.toLowerCase(Locale.ROOT);
+        return normalized.contains("solver license error")
+                || normalized.contains("license error")
+                || normalized.contains("\u6c42\u89e3\u5f02\u5e38");
+    }
+
+    private String readShortText(Path file, int maxLength) throws IOException {
+        String text = readTextWithFallback(file).trim();
+        if (text.length() <= maxLength) {
+            return text;
+        }
+        return text.substring(0, maxLength);
+    }
+
+    private String readTextWithFallback(Path file) throws IOException {
+        byte[] bytes = Files.readAllBytes(file);
+        String utf8Text = new String(bytes, StandardCharsets.UTF_8);
+        if (!utf8Text.contains("\uFFFD")) {
+            return utf8Text;
+        }
+        return new String(bytes, Charset.defaultCharset());
     }
 
     private ProcessBuilder buildProcessBuilder(String launchPath) {

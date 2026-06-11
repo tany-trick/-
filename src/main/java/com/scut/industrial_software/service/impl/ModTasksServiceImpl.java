@@ -52,6 +52,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Stream;
 
 /**
  * <p>
@@ -97,6 +98,9 @@ public class ModTasksServiceImpl extends ServiceImpl<ModTasksMapper, ModTasks> i
     @Value("${solver.maixi.omp:8}")
     private Integer maixiDefaultOmpThreads;
 
+    @Value("${solver.sanyi.omp:8}")
+    private Integer sanyiDefaultOmpThreads;
+
     private static final List<String> STAGE_TYPES = Arrays.asList("前处理", "后处理", "求解器");
     private static final List<String> PREPROCESSING_TYPES = Arrays.asList("多体", "结构", "冲击");
     private static final List<String> POSTPROCESSING_TYPES = List.of("通用后处理", "多体");
@@ -107,6 +111,7 @@ public class ModTasksServiceImpl extends ServiceImpl<ModTasksMapper, ModTasks> i
     private static final int DEFAULT_MEMORY_NEED = 4;
     private static final String SOLVER_TYPE_INTE = "inte";
     private static final String SOLVER_TYPE_MAIXI = "maixi";
+    private static final String SOLVER_TYPE_SANYI = "sanyi";
 
     @Override
     public ApiResult<?> getSharedTasksPage(Integer projectId, PageRequestDTO requestDTO) {
@@ -413,7 +418,7 @@ public class ModTasksServiceImpl extends ServiceImpl<ModTasksMapper, ModTasks> i
         if (dotIndex >= 0) {
             ext = fileName.substring(dotIndex);
         }
-        fileName = "main" + ext;
+        fileName = isSanyiTask(task) ? "main.pc" : "main" + ext;
 
         try {
             Path inputDir = taskDirectoryManager.getInputDir(task.getCreatorId(), task.getTaskId());
@@ -518,14 +523,17 @@ public class ModTasksServiceImpl extends ServiceImpl<ModTasksMapper, ModTasks> i
     }
 
     private ApiResult<?> prepareRemoteTaskRunBat(ModTasks task, RemoteTaskStartDTO startDTO) {
-        String solverType = resolveSolverType(startDTO == null ? null : startDTO.getSolverType());
+        String solverType = resolveSolverType(task, startDTO == null ? null : startDTO.getSolverType());
         if (solverType == null) {
-            return ApiResult.failed("solverType only supports inte or maixi");
+            return ApiResult.failed("solverType only supports inte, maixi or sanyi");
         }
 
         try {
             if (SOLVER_TYPE_MAIXI.equals(solverType)) {
                 return prepareMaixiRunBat(task, startDTO);
+            }
+            if (SOLVER_TYPE_SANYI.equals(solverType)) {
+                return prepareSanyiRunBat(task, startDTO);
             }
 
             taskDirectoryManager.generateRunBat(task.getCreatorId(), task.getTaskId(), inteSolverExePath);
@@ -559,9 +567,24 @@ public class ModTasksServiceImpl extends ServiceImpl<ModTasksMapper, ModTasks> i
         return null;
     }
 
-    private String resolveSolverType(String solverType) {
+    private ApiResult<?> prepareSanyiRunBat(ModTasks task, RemoteTaskStartDTO startDTO) throws IOException {
+        Integer ompThreads = resolveSanyiOmpThreads(startDTO == null ? null : startDTO.getOmpThreads());
+        if (ompThreads == null || ompThreads <= 0) {
+            return ApiResult.failed("ompThreads must be greater than 0");
+        }
+
+        Path inputDir = taskDirectoryManager.getInputDir(task.getCreatorId(), task.getTaskId());
+        if (!ensureSanyiMainPc(inputDir)) {
+            return ApiResult.failed("Sanyi input file not found. Upload a .pc input file first.");
+        }
+
+        taskDirectoryManager.generateSanyiRunBat(task.getCreatorId(), task.getTaskId(), ompThreads);
+        return null;
+    }
+
+    private String resolveSolverType(ModTasks task, String solverType) {
         if (!StringUtils.hasText(solverType)) {
-            return SOLVER_TYPE_INTE;
+            return isSanyiTask(task) ? SOLVER_TYPE_SANYI : SOLVER_TYPE_INTE;
         }
 
         String normalized = solverType.trim().toLowerCase(Locale.ROOT)
@@ -570,12 +593,84 @@ public class ModTasksServiceImpl extends ServiceImpl<ModTasksMapper, ModTasks> i
         return switch (normalized) {
             case "inte", "inter" -> SOLVER_TYPE_INTE;
             case "maixi", "mxsim", "dyna", "mxsim-dyna" -> SOLVER_TYPE_MAIXI;
+            case "sanyi", "marchana", "impact" -> SOLVER_TYPE_SANYI;
             default -> null;
         };
     }
 
     private Integer resolveMaixiOmpThreads(Integer requestedThreads) {
         return requestedThreads == null ? maixiDefaultOmpThreads : requestedThreads;
+    }
+
+    private Integer resolveSanyiOmpThreads(Integer requestedThreads) {
+        return requestedThreads == null ? sanyiDefaultOmpThreads : requestedThreads;
+    }
+
+    private boolean ensureSanyiMainPc(Path inputDir) throws IOException {
+        Path mainPc = inputDir.resolve("main.pc");
+        if (Files.isRegularFile(mainPc)) {
+            return true;
+        }
+
+        List<Path> candidates;
+        try (Stream<Path> stream = Files.list(inputDir)) {
+            candidates = stream
+                    .filter(Files::isRegularFile)
+                    .filter(path -> !isGeneratedTaskInputFile(path.getFileName().toString()))
+                    .toList();
+        }
+
+        Path sourceFile = resolveSanyiMainPcSource(candidates);
+        if (sourceFile == null) {
+            return false;
+        }
+        Files.copy(sourceFile, mainPc, StandardCopyOption.REPLACE_EXISTING);
+        return true;
+    }
+
+    private Path resolveSanyiMainPcSource(List<Path> candidates) {
+        for (Path candidate : candidates) {
+            if ("main.pc".equalsIgnoreCase(candidate.getFileName().toString())) {
+                return candidate;
+            }
+        }
+        for (Path candidate : candidates) {
+            if (candidate.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".pc")) {
+                return candidate;
+            }
+        }
+        for (Path candidate : candidates) {
+            if (candidate.getFileName().toString().toLowerCase(Locale.ROOT).startsWith("main.")) {
+                return candidate;
+            }
+        }
+        return candidates.isEmpty() ? null : candidates.get(0);
+    }
+
+    private boolean isGeneratedTaskInputFile(String fileName) {
+        String lowerFileName = fileName == null ? "" : fileName.toLowerCase(Locale.ROOT);
+        return lowerFileName.equals("run.bat")
+                || lowerFileName.equals("solver-console.log")
+                || lowerFileName.equals("solver.log")
+                || lowerFileName.endsWith(".dsy")
+                || lowerFileName.endsWith(".thp")
+                || lowerFileName.endsWith(".mxdb")
+                || lowerFileName.endsWith(".log");
+    }
+
+    private boolean isSanyiTask(ModTasks task) {
+        return task != null
+                && taskFieldEquals(task.getSimulationStage(), "\u6c42\u89e3\u5668")
+                && taskFieldEquals(task.getType(), "\u51b2\u51fb")
+                && taskFieldEqualsIgnoreCase(task.getComputeResource(), "CPU");
+    }
+
+    private boolean taskFieldEquals(String actualValue, String expectedValue) {
+        return StringUtils.hasText(actualValue) && expectedValue.equals(actualValue.trim());
+    }
+
+    private boolean taskFieldEqualsIgnoreCase(String actualValue, String expectedValue) {
+        return StringUtils.hasText(actualValue) && expectedValue.equalsIgnoreCase(actualValue.trim());
     }
 
     private ModTasks getTaskOrThrow(String taskId) {

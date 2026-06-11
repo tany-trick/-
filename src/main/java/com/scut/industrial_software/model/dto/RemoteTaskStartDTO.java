@@ -15,12 +15,13 @@ public class RemoteTaskStartDTO {
 
     /**
      * Solver type. Optional, defaults to inte.
-     * Supported values: inte, maixi.
+     * Supported values: inte, maixi, sanyi.
+     * If omitted, solver + impact + CPU tasks are treated as sanyi.
      */
     private String solverType;
 
     /**
-     * OpenMP thread count for Maixi MxSim.Dyna.
+     * OpenMP thread count for Maixi MxSim.Dyna or Sanyi MARCHANA.
      */
     private Integer ompThreads;
 }

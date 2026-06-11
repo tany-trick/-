@@ -163,6 +163,34 @@ public class TaskDirectoryManager {
         return batFile;
     }
 
+    public Path generateSanyiRunBat(Integer userId, Integer taskId, Integer ompThreads) throws IOException {
+        if (userId == null || taskId == null) {
+            throw new IllegalArgumentException("userId and taskId are required");
+        }
+        int threads = ompThreads == null ? 8 : ompThreads;
+        if (threads <= 0) {
+            throw new IllegalArgumentException("ompThreads must be greater than 0");
+        }
+
+        Path inputDir = getInputDir(userId, taskId);
+        Path batFile = inputDir.resolve("run.bat");
+        String content = "@echo off\r\n"
+                + "if not defined SANYI_SOLVER_EXE (\r\n"
+                + "  echo SANYI_SOLVER_EXE is not defined.\r\n"
+                + "  exit /b 2\r\n"
+                + ")\r\n"
+                + "set OMP_NUM_THREADS=" + threads + "\r\n"
+                + "cd /d \"%~dp0\"\r\n"
+                + "if not exist main.pc (\r\n"
+                + "  echo Error: input file main.pc doesn't exist.\r\n"
+                + "  exit /b 2\r\n"
+                + ")\r\n"
+                + "\"%SANYI_SOLVER_EXE%\" \"main.pc\"\r\n"
+                + "exit /b %errorlevel%\r\n";
+        Files.writeString(batFile, content, StandardCharsets.UTF_8);
+        return batFile;
+    }
+
     public String formatFileSize(long fileSize) {
         if (fileSize < 1024) {
             return fileSize + " B";
