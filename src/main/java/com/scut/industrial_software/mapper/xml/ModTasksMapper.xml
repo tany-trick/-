@@ -20,8 +20,11 @@
             t.cpu_core_need,
             t.memory_need,
             t.progress,
+            t.queue_time,
             t.start_time,
             t.end_time,
+            t.wait_duration_seconds,
+            t.run_duration_seconds,
             t.error_msg,
             u.username AS creator
         FROM mod_tasks t
@@ -55,8 +58,11 @@
             t.cpu_core_need,
             t.memory_need,
             t.progress,
+            t.queue_time,
             t.start_time,
             t.end_time,
+            t.wait_duration_seconds,
+            t.run_duration_seconds,
             t.error_msg,
             u.username AS creator
         FROM mod_tasks t
@@ -89,8 +95,11 @@
             t.cpu_core_need,
             t.memory_need,
             t.progress,
+            t.queue_time,
             t.start_time,
             t.end_time,
+            t.wait_duration_seconds,
+            t.run_duration_seconds,
             t.error_msg,
             u.username AS creator
         FROM mod_tasks t
@@ -156,8 +165,11 @@
             t.cpu_core_need,
             t.memory_need,
             t.progress,
+            t.queue_time,
             t.start_time,
             t.end_time,
+            t.wait_duration_seconds,
+            t.run_duration_seconds,
             t.error_msg,
             u.username AS creator
         FROM mod_tasks t
@@ -174,6 +186,11 @@
             server_name = #{serverName},
             priority = #{priority},
             progress = 0,
+            queue_time = NOW(),
+            start_time = NULL,
+            end_time = NULL,
+            wait_duration_seconds = NULL,
+            run_duration_seconds = NULL,
             error_msg = NULL
         WHERE task_id = #{taskId}
           AND status = 'pending'
@@ -191,9 +208,22 @@
                 WHEN #{toStatus} = 'running' AND start_time IS NULL THEN NOW()
                 ELSE start_time
             END,
+            queue_time = CASE
+                WHEN #{toStatus} = 'running' AND queue_time IS NULL THEN NOW()
+                ELSE queue_time
+            END,
+            wait_duration_seconds = CASE
+                WHEN #{toStatus} = 'running' AND wait_duration_seconds IS NULL THEN 0
+                ELSE wait_duration_seconds
+            END,
             end_time = CASE
                 WHEN #{toStatus} IN ('completed', 'failed', 'stopped') THEN NOW()
                 ELSE end_time
+            END,
+            run_duration_seconds = CASE
+                WHEN #{toStatus} IN ('completed', 'failed', 'stopped')
+                    THEN GREATEST(TIMESTAMPDIFF(SECOND, COALESCE(start_time, NOW()), NOW()), 0)
+                ELSE run_duration_seconds
             END,
             error_msg = #{errorMsg}
         WHERE task_id = #{taskId}
@@ -207,6 +237,7 @@
             server_id = #{serverId},
             server_name = #{serverName},
             start_time = NOW(),
+            wait_duration_seconds = GREATEST(TIMESTAMPDIFF(SECOND, COALESCE(queue_time, creation_time), NOW()), 0),
             progress = 0,
             error_msg = NULL
         WHERE task_id = #{taskId}
@@ -221,6 +252,7 @@
             exit_code = #{exitCode},
             progress = 100,
             end_time = NOW(),
+            run_duration_seconds = GREATEST(TIMESTAMPDIFF(SECOND, COALESCE(start_time, NOW()), NOW()), 0),
             error_msg = NULL
         WHERE task_id = #{taskId}
           AND status = 'running'
@@ -231,6 +263,7 @@
         SET status = 'failed',
             exit_code = #{exitCode},
             end_time = NOW(),
+            run_duration_seconds = GREATEST(TIMESTAMPDIFF(SECOND, COALESCE(start_time, NOW()), NOW()), 0),
             error_msg = #{errorMsg}
         WHERE task_id = #{taskId}
           AND status = 'running'
@@ -240,6 +273,7 @@
         UPDATE mod_tasks
         SET status = 'stopped',
             end_time = NOW(),
+            run_duration_seconds = GREATEST(TIMESTAMPDIFF(SECOND, COALESCE(start_time, NOW()), NOW()), 0),
             error_msg = #{errorMsg}
         WHERE task_id = #{taskId}
           AND status = 'running'
@@ -255,6 +289,7 @@
         UPDATE mod_tasks
         SET status = 'failed',
             end_time = NOW(),
+            run_duration_seconds = GREATEST(TIMESTAMPDIFF(SECOND, COALESCE(start_time, NOW()), NOW()), 0),
             error_msg = #{errorMsg}
         WHERE status = 'running'
     </update>

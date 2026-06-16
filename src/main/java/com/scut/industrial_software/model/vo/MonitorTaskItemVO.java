@@ -31,7 +31,15 @@ public class MonitorTaskItemVO {
 
     private Integer progress;
 
+    private LocalDateTime queueTime;
+
     private LocalDateTime startTime;
+
+    private LocalDateTime endTime;
+
+    private Long waitDurationSeconds;
+
+    private Long runDurationSeconds;
 
     private String errorMsg;
 
@@ -47,7 +55,11 @@ public class MonitorTaskItemVO {
         vo.setMemoryNeed(task.getMemoryNeed());
         vo.setStatus(task.getStatus());
         vo.setProgress(task.getProgress());
+        vo.setQueueTime(task.getQueueTime());
         vo.setStartTime(task.getStartTime());
+        vo.setEndTime(task.getEndTime());
+        vo.setWaitDurationSeconds(task.getWaitDurationSeconds());
+        vo.setRunDurationSeconds(task.getRunDurationSeconds());
         vo.setErrorMsg(task.getErrorMsg());
         return vo;
     }
