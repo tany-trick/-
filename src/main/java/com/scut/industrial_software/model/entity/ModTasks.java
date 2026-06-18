@@ -97,6 +97,11 @@ public class ModTasks implements Serializable {
     private Integer progress;
 
     /**
+     * Remote scheduling queue enter time.
+     */
+    private LocalDateTime queueTime;
+
+    /**
      * 启动时间
      */
     private LocalDateTime startTime;
@@ -105,6 +110,16 @@ public class ModTasks implements Serializable {
      * 结束时间
      */
     private LocalDateTime endTime;
+
+    /**
+     * Queue waiting duration in seconds.
+     */
+    private Long waitDurationSeconds;
+
+    /**
+     * Task running duration in seconds.
+     */
+    private Long runDurationSeconds;
 
     /**
      * 失败原因

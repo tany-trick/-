@@ -133,6 +133,17 @@ monitor:
     id: 1
     name: local-server
 
+solver:
+  inte:
+    exe-path: YOUR_INTE_SOLVER_PATH
+  maixi:
+    work-dir: YOUR_MAIXI_WORK_DIR
+    bat-name: MxSim.Dyna.bat
+    omp: 8
+  sanyi:
+    exe-path: YOUR_SANYI_SOLVER_EXE_PATH
+    omp: 8
+
 # 阿里云 ECS 配置（按需启用）
 aliyun:
   ecs:
